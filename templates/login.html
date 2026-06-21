@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Factorio 控制台 - 登录</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Factorio 服务器控制台</h1>
+        <form id="login-form">
+            <label>用户名</label>
+            <input type="text" id="username" required autocomplete="username">
+            <label>密码</label>
+            <input type="password" id="password" required autocomplete="current-password">
+            <button type="submit">登录</button>
+            <p id="error" class="error"></p>
+        </form>
+    </div>
+    <script>
+        document.getElementById('login-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('username').value.trim();
+            const password = document.getElementById('password').value;
+            const res = await fetch('/api/auth/login', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({username, password})
+            });
+            const data = await res.json();
+            if (res.ok) {
+                window.location.href = data.role === 'admin' ? '/admin' : '/dashboard';
+            } else {
+                document.getElementById('error').textContent = data.error || '登录失败';
+            }
+        });
+    </script>
+</body>
+</html>

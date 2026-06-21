@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Factorio 控制台 - 面板</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Factorio 服务器控制台</h1>
+            <div>
+                <span id="user-info"></span>
+                <a id="admin-link" href="/admin" style="display:none;">管理后台</a>
+                <button id="logout">登出</button>
+            </div>
+        </header>
+
+        <section class="card">
+            <h2>服务器状态</h2>
+            <div id="status-area">
+                <p>状态：<strong id="status-text">加载中...</strong></p>
+                <p>当前存档：<span id="status-save">-</span></p>
+                <p>当前使用者：<span id="status-owner">-</span></p>
+                <p>已运行：<span id="status-elapsed">-</span></p>
+                <p>剩余时长：<span id="status-remaining">-</span> 分钟</p>
+            </div>
+            <div class="controls">
+                <button id="btn-start" disabled>启动</button>
+                <button id="btn-pause" disabled>暂停</button>
+                <button id="btn-resume" disabled>恢复</button>
+                <button id="btn-stop" disabled>停止</button>
+            </div>
+            <h3>日志</h3>
+            <pre id="logs"></pre>
+        </section>
+
+        <section class="card">
+            <h2>启动设置</h2>
+            <label>选择存档</label>
+            <select id="save-select"></select>
+            <button id="btn-refresh-saves">刷新存档</button>
+
+            <h3>选择要启用的 mod（仅在启动时生效）</h3>
+            <div id="mod-list"></div>
+            <button id="btn-refresh-mods">刷新 mod</button>
+        </section>
+
+        <section class="card">
+            <h2>上传 mod</h2>
+            <form id="mod-upload-form">
+                <input type="file" id="mod-file" accept=".zip" required>
+                <button type="submit">上传 mod</button>
+            </form>
+            <p id="mod-upload-msg"></p>
+        </section>
+
+        <section class="card">
+            <h2>上传存档</h2>
+            <form id="save-upload-form">
+                <input type="file" id="save-file" accept=".zip" required>
+                <button type="submit">上传存档</button>
+            </form>
+            <p id="save-upload-msg"></p>
+        </section>
+    </div>
+
+    <script>
+        let currentUser = null;
+
+        async function api(url, opts={}) {
+            const res = await fetch(url, opts);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data.error || `请求失败 ${res.status}`);
+            }
+            return data;
+        }
+
+        async function loadMe() {
+            currentUser = await api('/api/auth/me');
+            const totalMinutes = currentUser.allowed_days * currentUser.allowed_hours_per_day * 60;
+            const remaining = Math.max(0, totalMinutes - currentUser.used_minutes_total);
+            document.getElementById('user-info').textContent =
+                `${currentUser.username}（${currentUser.role === 'admin' ? '管理员' : '用户'}） 剩余 ${formatMinutes(remaining)} / 总计 ${formatMinutes(totalMinutes)}`;
+            if (currentUser.role === 'admin') {
+                document.getElementById('admin-link').style.display = 'inline';
+            }
+        }
+
+        function formatDuration(seconds) {
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            const s = seconds % 60;
+            return `${h}时${m}分${s}秒`;
+        }
+
+        function formatMinutes(minutes) {
+            const d = Math.floor(minutes / 1440);
+            const h = Math.floor((minutes % 1440) / 60);
+            const m = minutes % 60;
+            return `${d}天${h}小时${m}分`;
+        }
+
+        async function loadStatus() {
+            const status = await api('/api/server/status');
+            const running = status.running;
+            const paused = status.paused;
+            document.getElementById('status-text').textContent = running
+                ? (paused ? '已暂停' : '运行中')
+                : status.status_message;
+            document.getElementById('status-save').textContent = status.save || '-';
+            document.getElementById('status-owner').textContent = status.owner || '-';
+            document.getElementById('status-elapsed').textContent = running ? formatDuration(status.elapsed_seconds) : '-';
+            document.getElementById('status-remaining').textContent = running ? status.remaining_minutes : '-';
+            document.getElementById('logs').textContent = status.logs.join('\n');
+
+            document.getElementById('btn-start').disabled = running;
+            document.getElementById('btn-pause').disabled = !(running && !paused);
+            document.getElementById('btn-resume').disabled = !(running && paused);
+            document.getElementById('btn-stop').disabled = !running;
+
+            document.querySelectorAll('#mod-list input[type=checkbox]').forEach(cb => {
+                cb.disabled = running;
+            });
+        }
+
+        async function loadSaves() {
+            const saves = await api('/api/saves');
+            const sel = document.getElementById('save-select');
+            sel.innerHTML = saves.map(s => `<option value="${s}">${s}</option>`).join('');
+            if (saves.length === 0) sel.innerHTML = '<option>没有可用存档</option>';
+        }
+
+        async function loadMods() {
+            const mods = await api('/api/mods');
+            const div = document.getElementById('mod-list');
+            if (mods.length === 0) {
+                div.innerHTML = '<p>暂无 mod</p>';
+                return;
+            }
+            div.innerHTML = mods.map(m => `
+                <div class="mod-item">
+                    <label>
+                        <input type="checkbox" value="${m.name}" ${m.enabled ? 'checked' : ''}>
+                        ${m.name}
+                    </label>
+                    ${m.name !== 'base' ? `<button class="delete-mod" data-name="${m.name}">删除</button>` : ''}
+                    <span class="meta">上传者: ${m.uploaded_by || '-'}</span>
+                </div>
+            `).join('');
+
+            document.querySelectorAll('.delete-mod').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    if (!confirm('确定删除该 mod 吗？')) return;
+                    const name = btn.dataset.name;
+                    try {
+                        await api(`/api/mods/${encodeURIComponent(name)}`, {method: 'DELETE'});
+                        await loadMods();
+                    } catch (e) {
+                        alert(e.message);
+                    }
+                });
+            });
+        }
+
+        document.getElementById('btn-start').addEventListener('click', async () => {
+            const save = document.getElementById('save-select').value;
+            const enabled = Array.from(document.querySelectorAll('#mod-list input[type=checkbox]:checked')).map(cb => cb.value);
+            try {
+                await api('/api/server/start', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({save, enabled_mods: enabled})
+                });
+                await loadStatus();
+            } catch (e) {
+                alert(e.message);
+            }
+        });
+
+        document.getElementById('btn-pause').addEventListener('click', async () => {
+            await api('/api/server/pause', {method: 'POST'}); await loadStatus();
+        });
+        document.getElementById('btn-resume').addEventListener('click', async () => {
+            await api('/api/server/resume', {method: 'POST'}); await loadStatus();
+        });
+        document.getElementById('btn-stop').addEventListener('click', async () => {
+            if (!confirm('确定停止服务器吗？')) return;
+            await api('/api/server/stop', {method: 'POST'}); await loadStatus();
+        });
+        document.getElementById('btn-refresh-saves').addEventListener('click', loadSaves);
+        document.getElementById('btn-refresh-mods').addEventListener('click', loadMods);
+
+        document.getElementById('logout').addEventListener('click', async () => {
+            await api('/api/auth/logout', {method: 'POST'});
+            window.location.href = '/login';
+        });
+
+        document.getElementById('mod-upload-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const file = document.getElementById('mod-file').files[0];
+            const form = new FormData();
+            form.append('file', file);
+            try {
+                await api('/api/mods/upload', {method: 'POST', body: form});
+                document.getElementById('mod-upload-msg').textContent = '上传成功';
+                document.getElementById('mod-upload-form').reset();
+                await loadMods();
+            } catch (e) {
+                document.getElementById('mod-upload-msg').textContent = e.message;
+            }
+        });
+
+        document.getElementById('save-upload-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const file = document.getElementById('save-file').files[0];
+            const form = new FormData();
+            form.append('file', file);
+            try {
+                await api('/api/saves/upload', {method: 'POST', body: form});
+                document.getElementById('save-upload-msg').textContent = '上传成功';
+                document.getElementById('save-upload-form').reset();
+                await loadSaves();
+            } catch (e) {
+                document.getElementById('save-upload-msg').textContent = e.message;
+            }
+        });
+
+        async function init() {
+            await loadMe();
+            await loadSaves();
+            await loadMods();
+            await loadStatus();
+            setInterval(loadStatus, 3000);
+        }
+        init().catch(e => {
+            alert('未登录或会话过期');
+            window.location.href = '/login';
+        });
+    </script>
+</body>
+</html>

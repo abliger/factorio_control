@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Factorio 控制台 - 管理后台</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>管理后台</h1>
+            <div>
+                <a href="/dashboard">返回面板</a>
+                <button id="logout">登出</button>
+            </div>
+        </header>
+
+        <section class="card">
+            <h2>创建用户</h2>
+            <form id="create-user-form">
+                <input type="text" id="new-username" placeholder="用户名" required>
+                <input type="password" id="new-password" placeholder="密码" required>
+                <input type="number" id="new-days" placeholder="可用天数" value="7" min="0">
+                <input type="number" id="new-hours" placeholder="每天可用小时数" value="24" min="0" max="24">
+                <select id="new-role">
+                    <option value="user">普通用户</option>
+                    <option value="admin">管理员</option>
+                </select>
+                <button type="submit">创建</button>
+            </form>
+            <p id="create-msg"></p>
+        </section>
+
+        <section class="card">
+            <h2>用户列表</h2>
+            <table id="users-table">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>用户名</th>
+                        <th>角色</th>
+                        <th>可用天数</th>
+                        <th>每天小时数</th>
+                        <th>累计已用</th>
+                        <th>剩余时长</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </section>
+
+        <section class="card">
+            <h2>服务器强制控制</h2>
+            <button id="btn-kill" class="danger">强制结束当前服务器</button>
+        </section>
+
+        <section class="card">
+            <h2>操作日志</h2>
+            <button id="btn-refresh-logs">刷新</button>
+            <table id="logs-table">
+                <thead>
+                    <tr><th>时间</th><th>用户</th><th>动作</th><th>详情</th></tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </section>
+    </div>
+
+    <script>
+        async function api(url, opts={}) {
+            const res = await fetch(url, opts);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
+            return data;
+        }
+
+        function formatMinutes(minutes) {
+            const d = Math.floor(minutes / 1440);
+            const h = Math.floor((minutes % 1440) / 60);
+            const m = minutes % 60;
+            return `${d}天${h}小时${m}分`;
+        }
+
+        function formatRemaining(days, hoursPerDay, usedMinutes) {
+            const total = days * hoursPerDay * 60;
+            const remaining = Math.max(0, total - usedMinutes);
+            return formatMinutes(remaining);
+        }
+
+        async function loadUsers() {
+            const users = await api('/api/admin/users');
+            const tbody = document.querySelector('#users-table tbody');
+            tbody.innerHTML = users.map(u => `
+                <tr data-id="${u.id}">
+                    <td>${u.id}</td>
+                    <td>${u.username}</td>
+                    <td>${u.role}</td>
+                    <td><input type="number" class="days-input" value="${u.allowed_days}" min="0"></td>
+                    <td><input type="number" class="hours-input" value="${u.allowed_hours_per_day}" min="0" max="24"></td>
+                    <td>${formatMinutes(u.used_minutes_total)}</td>
+                    <td>${formatRemaining(u.allowed_days, u.allowed_hours_per_day, u.used_minutes_total)}</td>
+                    <td>
+                        <button class="btn-update">更新</button>
+                        <button class="btn-reset">重置时长</button>
+                        <button class="btn-delete" ${u.username === 'abliger' ? 'disabled' : ''}>删除</button>
+                    </td>
+                </tr>
+            `).join('');
+
+            document.querySelectorAll('.btn-update').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const row = e.target.closest('tr');
+                    const id = row.dataset.id;
+                    const days = row.querySelector('.days-input').value;
+                    const hours = row.querySelector('.hours-input').value;
+                    await api(`/api/admin/users/${id}`, {
+                        method: 'PUT',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({
+                            allowed_days: parseInt(days),
+                            allowed_hours_per_day: parseInt(hours)
+                        })
+                    });
+                    await loadUsers();
+                });
+            });
+
+            document.querySelectorAll('.btn-reset').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const id = e.target.closest('tr').dataset.id;
+                    await api(`/api/admin/users/${id}/reset`, {method: 'POST'});
+                    await loadUsers();
+                });
+            });
+
+            document.querySelectorAll('.btn-delete').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    if (!confirm('确定删除该用户吗？')) return;
+                    const id = e.target.closest('tr').dataset.id;
+                    await api(`/api/admin/users/${id}`, {method: 'DELETE'});
+                    await loadUsers();
+                });
+            });
+        }
+
+        async function loadLogs() {
+            const logs = await api('/api/admin/logs');
+            const tbody = document.querySelector('#logs-table tbody');
+            tbody.innerHTML = logs.map(l => `
+                <tr>
+                    <td>${l.timestamp}</td>
+                    <td>${l.username}</td>
+                    <td>${l.action}</td>
+                    <td>${l.details || ''}</td>
+                </tr>
+            `).join('');
+        }
+
+        document.getElementById('create-user-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('new-username').value.trim();
+            const password = document.getElementById('new-password').value;
+            const allowed_days = parseInt(document.getElementById('new-days').value);
+            const allowed_hours_per_day = parseInt(document.getElementById('new-hours').value);
+            const role = document.getElementById('new-role').value;
+            try {
+                await api('/api/admin/users', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({username, password, allowed_days, allowed_hours_per_day, role})
+                });
+                document.getElementById('create-msg').textContent = '创建成功';
+                e.target.reset();
+                await loadUsers();
+            } catch (e) {
+                document.getElementById('create-msg').textContent = e.message;
+            }
+        });
+
+        document.getElementById('btn-kill').addEventListener('click', async () => {
+            if (!confirm('强制结束会立即关闭 Factorio，确定吗？')) return;
+            await api('/api/server/kill', {method: 'POST'});
+            alert('已强制结束');
+        });
+
+        document.getElementById('btn-refresh-logs').addEventListener('click', loadLogs);
+
+        document.getElementById('logout').addEventListener('click', async () => {
+            await api('/api/auth/logout', {method: 'POST'});
+            window.location.href = '/login';
+        });
+
+        async function init() {
+            await loadUsers();
+            await loadLogs();
+        }
+        init().catch(e => {
+            alert('需要管理员权限');
+            window.location.href = '/dashboard';
+        });
+    </script>
+</body>
+</html>
